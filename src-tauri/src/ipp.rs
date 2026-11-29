@@ -220,6 +220,10 @@ fn http_client(timeout: Duration) -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .timeout(timeout)
         .connect_timeout(Duration::from_secs(4))
+        // HP's embedded gSOAP server (M276n) only recognises `Content-Length`
+        // spelled this way: lowercase, it keeps reading the document until it
+        // times out (~40 s) and then aborts the job.
+        .http1_title_case_headers()
         .build()?)
 }
 
@@ -252,10 +256,18 @@ async fn get_attributes(host: &str, resource: Option<&str>, wanted: &[&str]) -> 
             paths.push(p.to_string());
         }
     }
+    let hinted = resource.map(|r| r.trim_start_matches('/').to_string());
     let mut last_err = Error::Unsupported("ipp");
     for path in paths {
         let uri = format!("ipp://{host}:631/{path}");
-        match post(&http, host, &path, encode_get_printer_attributes(&uri, wanted)).await {
+        let mut result = post(&http, host, &path, encode_get_printer_attributes(&uri, wanted)).await;
+        // A printer busy printing can miss the timeout once (seen on HP M276n).
+        // Don't drop the advertised resource for a fallback over that.
+        if hinted.as_deref() == Some(path.as_str()) && matches!(&result, Err(Error::Http(h)) if h.is_timeout()) {
+            eprintln!("[ipp] {path} timed out, retrying");
+            result = post(&http, host, &path, encode_get_printer_attributes(&uri, wanted)).await;
+        }
+        match result {
             Ok((status, attrs)) if status < 0x0100 && attrs.contains_key("printer-state") => {
                 return Ok((path, attrs));
             }

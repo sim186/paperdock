@@ -28,6 +28,8 @@ impl Printer {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(5))
+            // Old embedded servers match header names case-sensitively (see ipp.rs).
+            .http1_title_case_headers()
             .build()?;
         Ok(Self { http, base, escl_root: "/eSCL".into() })
     }
