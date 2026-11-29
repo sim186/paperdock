@@ -1,5 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { getVersion } from "@tauri-apps/api/app";
+import { isTauri } from "@tauri-apps/api/core";
 import { api, AppError, Device, DeviceProfile, Discovered, LogEntry, toAppError } from "./api";
 import { Button, Dialog, EmptyState, Icon, IconButton, LinearProgress, SelectField, useErrorText } from "./components";
 import { SnackbarProvider, useSnackbar } from "./snackbar";
@@ -84,6 +86,10 @@ function Shell() {
   // Documents sent to the print screen from elsewhere (the scan).
   const [toPrint, setToPrint] = useState<SourceDoc[]>([]);
   const takeToPrint = useCallback(() => setToPrint([]), []);
+  const [version, setVersion] = useState<string | null>(null);
+  useEffect(() => {
+    if (isTauri()) getVersion().then(setVersion, () => {});
+  }, []);
   const [consoleOpen, setConsoleOpenState] = useState(() => storageGet("consoleOpen") === "1");
   // An error arrived while the console was closed: dot on its button.
   const [consoleAlert, setConsoleAlert] = useState(false);
@@ -361,6 +367,11 @@ function Shell() {
             label={`${t("sidebar.language")}: ${LANGS.find((l) => l.id === lang)?.label}`}
             onClick={() => setLang(lang === "it" ? "en" : "it")}
           />
+          {version && (
+            <span className="app-version body-s muted" title={`PaperDock ${version}`}>
+              PaperDock {version}
+            </span>
+          )}
         </div>
       </nav>
 
