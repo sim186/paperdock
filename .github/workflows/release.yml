@@ -75,6 +75,10 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Signs the update packages; the app checks them with the public
+          # key in tauri.conf.json (plugins.updater.pubkey).
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: PaperDock ${{ github.ref_name }}
@@ -86,14 +90,20 @@ jobs:
             - **Linux**: `.AppImage`, `.deb` or `.rpm`
 
             The builds are not code-signed. See the README for how to open them.
+            From 0.1.4 on, PaperDock offers new versions itself and installs them.
           releaseDraft: true
           prerelease: false
+          # latest.json: what installed copies read to find this version.
+          includeUpdaterJson: true
           args: ${{ matrix.args }}
 
       # Manual run: build only; the installers are attached to the run as artifacts.
       - name: Build
         if: "!startsWith(github.ref, 'refs/tags/')"
         uses: tauri-apps/tauri-action@v0
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           args: ${{ matrix.args }}
 

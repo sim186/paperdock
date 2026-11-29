@@ -506,6 +506,13 @@ pub fn run() {
         .manage(AppState::default())
         .setup(|app| {
             console::init(app.handle().clone());
+            // Updates come from the GitHub release (latest.json), signed with
+            // the key in TAURI_SIGNING_PRIVATE_KEY; see tauri.conf.json.
+            #[cfg(desktop)]
+            {
+                app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+                app.handle().plugin(tauri_plugin_process::init())?;
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

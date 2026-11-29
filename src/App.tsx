@@ -14,6 +14,7 @@ import ScanToEmail from "./views/ScanToEmail";
 import ScanView from "./views/Scan";
 import ConsolePanel from "./views/Console";
 import CloseGuard from "./CloseGuard";
+import UpdatePrompt from "./Updater";
 import type { SourceDoc } from "./printing";
 // Printing pulls in pdf.js and pdf-lib: load it with the tab.
 const PrintView = lazy(() => import("./views/Print"));
@@ -50,6 +51,7 @@ export default function App() {
       <SnackbarProvider>
         <ActivityProvider>
           <CloseGuard />
+          <UpdatePrompt />
           <Shell />
         </ActivityProvider>
       </SnackbarProvider>

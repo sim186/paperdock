@@ -2667,3 +2667,16 @@ dialog.dialog[open] {
     display: none;
   }
 }
+
+/* ------------------------------------------------------------ update */
+
+.update-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
+}
+.update-note {
+  margin-top: 12px;
+  color: var(--error);
+}

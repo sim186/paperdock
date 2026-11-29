@@ -41,6 +41,11 @@ The builds are not code-signed yet, so the OS warns the first time:
 - **Windows**: SmartScreen → More info → Run anyway.
 - **Linux**: `chmod +x PaperDock_*.AppImage`, or install the `.deb` / `.rpm`.
 
+From 0.1.4 on, PaperDock checks for a new version at startup (at most once a
+day) and offers to install it and restart. Updates are signed and checked
+before installing. On Linux this covers the AppImage; `.deb` / `.rpm` installs
+are updated by hand.
+
 ## Features
 
 - **Discovery** of printers and scanners on the LAN; remembers what it found
@@ -93,17 +98,31 @@ GitHub Actions (`.github/workflows/`):
 
 - `ci.yml`: on every push to `main` and every pull request, typechecks and builds
   and tests the frontend and runs `cargo test`.
-- `release.yml`: builds the installers on macOS, Windows and Linux and attaches
-  them to a **draft** release. To release:
+- `release.yml`: builds the installers on macOS, Windows and Linux, attaches
+  them to a **draft** release and publishes it once every build passed. To release:
 
   ```sh
   npm version minor        # or patch / major: 0.1.0 → 0.2.0
   git push --follow-tags
   ```
 
-  then review the draft on the Releases page and publish it. Run by hand from the
-  Actions tab, the workflow only builds and attaches the installers to the run as
-  artifacts (handy to test a branch).
+  Run by hand from the Actions tab, the workflow only builds and attaches the
+  installers to the run as artifacts (handy to test a branch).
+
+### Updates
+
+Each release also carries signed update packages and a `latest.json`; installed
+copies read `releases/latest/download/latest.json` (`plugins.updater` in
+`tauri.conf.json`) and verify the package with the public key there. The
+private key is a repository secret:
+
+- `TAURI_SIGNING_PRIVATE_KEY`: contents of the key made by
+  `npx tauri signer generate -w ~/.tauri/paperdock.key`
+- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: its password
+
+Keep the key file safe: installed copies only accept updates signed with it.
+Building installers locally (`npm run tauri build`) needs the same two variables
+set in the environment.
 
 ### Versioning
 
