@@ -43,8 +43,9 @@ The builds are not code-signed yet, so the OS warns the first time:
 
 From 0.1.4 on, PaperDock checks for a new version at startup (at most once a
 day) and offers to install it and restart. Updates are signed and checked
-before installing. On Linux this covers the AppImage; `.deb` / `.rpm` installs
-are updated by hand.
+before installing. This works for every installer: the macOS app, the Windows
+`.msi` / `-setup.exe`, and on Linux the AppImage, `.deb` and `.rpm` (these two
+ask for the administrator password to install).
 
 ## Features
 
