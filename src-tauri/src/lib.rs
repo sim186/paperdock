@@ -1,3 +1,6 @@
+// First: its log_* macros are used by the modules below.
+#[macro_use]
+mod console;
 mod client;
 mod device;
 mod discovery;
@@ -65,8 +68,8 @@ async fn discover_printers(app: AppHandle, state: State<'_, AppState>) -> Result
     .await
     .map_err(blocking_err)?;
     match &found {
-        Ok(list) => eprintln!("[discovery] {} device(s): {:?}", list.len(), list.iter().map(|d| &d.host).collect::<Vec<_>>()),
-        Err(e) => eprintln!("[discovery] failed: {e}"),
+        Ok(list) => log_info!("discovery", "{} device(s): {:?}", list.len(), list.iter().map(|d| &d.host).collect::<Vec<_>>()),
+        Err(e) => log_error!("discovery", "failed: {e}"),
     }
     found
 }
@@ -238,7 +241,7 @@ async fn session_scan(
             let _ = app.emit("scan-finished", ScanFinished { session: Some(view.clone()), error: None });
         }
         Err(e) => {
-            eprintln!("[scan] failed: {e}");
+            log_error!("scan", "failed: {e}");
             let error = serde_json::to_value(e).ok();
             let _ = app.emit("scan-finished", ScanFinished { session: None, error });
         }
@@ -262,7 +265,7 @@ async fn run_scan(
         Scanner::Escl(p) => escl::scan(&p, request, &state.cancel_scan, progress).await?,
         Scanner::Ws(ws) => ws.scan(request, &state.cancel_scan, progress).await?,
     };
-    eprintln!("[scan] {} page(s), processing", raw.len());
+    log_info!("scan", "{} page(s), processing", raw.len());
 
     report(ScanProgress { phase: "processing", pages: raw.len() });
     // Decoding and blank detection are CPU work: keep them off the async runtime.
@@ -286,7 +289,7 @@ async fn run_scan(
     let mut view = s.view();
     view.skipped_blank = (before + received).saturating_sub(s.len());
     if view.skipped_blank > 0 {
-        eprintln!("[scan] left out {} blank page(s)", view.skipped_blank);
+        log_info!("scan", "left out {} blank page(s)", view.skipped_blank);
     }
     Ok(view)
 }
@@ -471,7 +474,7 @@ async fn print_document(request: tauri::ipc::Request<'_>) -> Result<Option<i32>>
         return Err(Error::invalid("bad_request"));
     }
     let p = Printer::new(&host)?;
-    eprintln!("[print] {} bytes to {host}/{resource}: {opts:?}", pdf.len());
+    log_info!("print", "Print-Job to {host}/{resource}: {}, {opts:?}", console::size(pdf.len() as u64));
     ipp::print_pdf(&p.host_name(), &resource, &opts, pdf).await
 }
 
@@ -482,12 +485,29 @@ async fn print_job_status(host: String, resource: String, job_id: i32) -> Result
     ipp::job_status(&p.host_name(), &resource, job_id).await
 }
 
+// ------------------------------------------------------------- console
+
+/// What the console has collected so far (newest last).
+#[tauri::command]
+fn console_entries() -> Vec<console::Entry> {
+    console::entries()
+}
+
+#[tauri::command]
+fn console_clear() {
+    console::clear()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
+        .setup(|app| {
+            console::init(app.handle().clone());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             system_locale,
             discover_printers,
@@ -519,6 +539,8 @@ pub fn run() {
             print_caps,
             print_document,
             print_job_status,
+            console_entries,
+            console_clear,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

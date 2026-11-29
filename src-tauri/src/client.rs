@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::console;
 use crate::error::{Error, Result};
 
 /// Thin HTTP wrapper bound to one printer host.
@@ -62,49 +63,49 @@ impl Printer {
         }
     }
 
-    async fn check(resp: reqwest::Response) -> Result<reqwest::Response> {
-        let status = resp.status();
-        if status.is_success() {
-            Ok(resp)
+    /// eSCL or LEDM, for the console.
+    fn source(&self, path: &str) -> &'static str {
+        let p = path.strip_prefix(&self.base).unwrap_or(path);
+        if p.starts_with(&self.escl_root) { "escl" } else { "ledm" }
+    }
+
+    async fn exchange(&self, path: &str, rb: reqwest::RequestBuilder) -> Result<console::Reply> {
+        console::exchange(self.source(path), None, rb, None).await
+    }
+
+    fn check(url: String, r: console::Reply) -> Result<console::Reply> {
+        if r.status.is_success() {
+            Ok(r)
         } else {
-            let url = resp.url().to_string();
-            let body = resp.text().await.unwrap_or_default();
-            let detail: String = body.trim().chars().take(400).collect();
-            eprintln!("[http] {} {url}: {detail}", status.as_u16());
-            Err(Error::Status { status: status.as_u16(), url, detail })
+            let detail: String = String::from_utf8_lossy(&r.body).trim().chars().take(400).collect();
+            if !detail.is_empty() {
+                log_warn!("http", "{} {url}: {detail}", r.status.as_u16());
+            }
+            Err(Error::Status { status: r.status.as_u16(), url, detail })
         }
     }
 
     pub async fn get_text(&self, path: &str) -> Result<String> {
         // Status reads should fail fast; scans use get_raw with the long timeout.
-        let resp = self
-            .http
-            .get(self.url(path))
-            .timeout(Duration::from_secs(12))
-            .send()
-            .await?;
-        Ok(Self::check(resp).await?.text().await?)
+        let url = self.url(path);
+        let rb = self.http.get(&url).timeout(Duration::from_secs(12));
+        let r = Self::check(url, self.exchange(path, rb).await?)?;
+        Ok(String::from_utf8_lossy(&r.body).into_owned())
     }
 
     /// GET returning status and body without failing on non-2xx
     /// (eSCL uses 404/503 as flow control while a job runs).
     pub async fn get_raw(&self, path: &str) -> Result<(u16, Vec<u8>)> {
-        let resp = self.http.get(self.url(path)).send().await?;
-        let status = resp.status().as_u16();
-        Ok((status, resp.bytes().await?.to_vec()))
+        let r = self.exchange(path, self.http.get(self.url(path))).await?;
+        Ok((r.status.as_u16(), r.body.to_vec()))
     }
 
     pub async fn post_xml(&self, path: &str, body: String) -> Result<Created> {
-        let resp = self
-            .http
-            .post(self.url(path))
-            .header("Content-Type", "text/xml")
-            .body(body)
-            .send()
-            .await?;
-        let resp = Self::check(resp).await?;
-        let location = resp
-            .headers()
+        let url = self.url(path);
+        let rb = self.http.post(&url).header("Content-Type", "text/xml").body(body);
+        let r = Self::check(url, self.exchange(path, rb).await?)?;
+        let location = r
+            .headers
             .get(reqwest::header::LOCATION)
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
@@ -112,20 +113,16 @@ impl Printer {
     }
 
     pub async fn put_xml(&self, path: &str, body: String) -> Result<()> {
-        let resp = self
-            .http
-            .put(self.url(path))
-            .header("Content-Type", "text/xml")
-            .body(body)
-            .send()
-            .await?;
-        Self::check(resp).await?;
+        let url = self.url(path);
+        let rb = self.http.put(&url).header("Content-Type", "text/xml").body(body);
+        Self::check(url, self.exchange(path, rb).await?)?;
         Ok(())
     }
 
     pub async fn delete(&self, path: &str) -> Result<()> {
-        let resp = self.http.delete(self.url(path)).send().await?;
-        Self::check(resp).await?;
+        let url = self.url(path);
+        let rb = self.http.delete(&url);
+        Self::check(url, self.exchange(path, rb).await?)?;
         Ok(())
     }
 }

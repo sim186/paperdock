@@ -280,6 +280,32 @@ mockIPC(
         console.log("[mock] print", bytes.length, "bytes");
         return 41 + jobCounter;
       }
+      case "console_entries": {
+        const now = Date.now();
+        const ipp = "http://NPI1B3AAF.local.:631/ipp/print";
+        return [
+          { id: 1, time: now - 9000, level: "info", source: "probe", message: "NPI1B3AAF.local.: ipp, ledm, wsscan" },
+          {
+            id: 2,
+            time: now - 8000,
+            level: "info",
+            source: "ipp",
+            message: `Get-Printer-Attributes POST ${ipp} → 200 (190 B sent, 1 KB received, 1180 ms)`,
+            request: { method: "POST", url: ipp, operation: "Get-Printer-Attributes", status: 200, sent: 190, received: 1053, ms: 1180 },
+          },
+          { id: 3, time: now - 5000, level: "info", source: "print", message: "Print-Job to NPI1B3AAF.local./ipp/print: 1.4 MB" },
+          {
+            id: 4,
+            time: now - 4000,
+            level: "error",
+            source: "print",
+            message: "the printer stopped receiving the document: 197 KB of 1.4 MB handed over, nothing more for 25 s",
+          },
+          { id: 5, time: now - 3000, level: "warn", source: "ipp", message: "ipp/print timed out, retrying" },
+        ];
+      }
+      case "console_clear":
+        return null;
       case "email_accounts":
         await wait(300);
         return accounts;

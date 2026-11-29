@@ -247,14 +247,14 @@ pub async fn scan(
     let job = match p.post_xml(&jobs_path(p), settings.clone()).await {
         Ok(j) => j,
         Err(e) => {
-            eprintln!("[escl] scan job rejected; settings sent:\n{settings}");
+            log_warn!("escl", "scan job rejected; settings sent:\n{settings}");
             return Err(e);
         }
     };
     let location = job
         .location
         .ok_or_else(|| Error::Protocol("scanner did not return a job location".into()))?;
-    eprintln!("[escl] job created: {location}");
+    log_info!("escl", "job created: {location}");
     let next = format!("{}/NextDocument", location.trim_end_matches('/'));
 
     let mut pages = Vec::new();
@@ -265,19 +265,19 @@ pub async fn scan(
             _ = cancelled(cancel) => None,
         };
         let Some(fetched) = fetched else {
-            eprintln!("[escl] cancelled by user, deleting job");
+            log_warn!("escl", "cancelled by user, deleting job");
             let _ = p.delete(&location).await;
             return Err(Error::invalid("cancelled"));
         };
         let (code, body) = match fetched {
             Ok(r) => r,
             Err(e) => {
-                eprintln!("[escl] NextDocument failed: {e}");
+                log_warn!("escl", "NextDocument failed: {e}");
                 let _ = p.delete(&location).await;
                 return Err(e);
             }
         };
-        eprintln!("[escl] NextDocument -> {code} ({} bytes)", body.len());
+        log_info!("escl", "NextDocument -> {code} ({} bytes)", body.len());
         match code {
             200 => {
                 busy_retries = 0;

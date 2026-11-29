@@ -121,7 +121,7 @@ fn probe_addresses(msg: &str, mut addresses: Vec<SocketAddr>) -> Result<Endpoint
         sock.set_read_timeout(Some(Duration::from_millis(700)))?;
         for _ in 0..4 {
             if let Err(e) = sock.send_to(msg.as_bytes(), target) {
-                eprintln!("[wsscan] probe {target}: {e}");
+                log_info!("wsscan", "probe {target}: {e}");
                 break;
             }
             match sock.recv_from(&mut buf) {
@@ -130,9 +130,9 @@ fn probe_addresses(msg: &str, mut addresses: Vec<SocketAddr>) -> Result<Endpoint
                     if let Some(ep) = parse_probe_match(&reply) {
                         return Ok(ep);
                     }
-                    eprintln!("[wsscan] unexpected probe reply: {}", reply.chars().take(300).collect::<String>());
+                    log_warn!("wsscan", "unexpected probe reply: {}", reply.chars().take(300).collect::<String>());
                 }
-                Err(e) => eprintln!("[wsscan] probe {target}: {e}"),
+                Err(e) => log_info!("wsscan", "probe {target}: {e}"),
             }
         }
     }
@@ -218,7 +218,7 @@ impl WsScanner {
         let status = resp.status().as_u16();
         let xml = resp.text().await?;
         if let Some(code) = fault_code(&xml) {
-            eprintln!("[wsscan] {name} fault: {code}");
+            log_warn!("wsscan", "{name} fault: {code}");
             return Err(fault_error(&code, status));
         }
         Ok(xml)
@@ -273,7 +273,7 @@ impl WsScanner {
             .ok_or_else(|| Error::Protocol("no CreateScanJobResponse".into()))?;
         let job_id = text(resp, "JobId").ok_or_else(|| Error::Protocol("no JobId".into()))?;
         let token = text(resp, "JobToken").ok_or_else(|| Error::Protocol("no JobToken".into()))?;
-        eprintln!("[wsscan] job {job_id} created");
+        log_info!("wsscan", "job {job_id} created");
 
         let mut pages = Vec::new();
         let mut busy_retries = 0;
@@ -308,7 +308,7 @@ impl WsScanner {
                 Ok(r) => r,
                 Err(_) if !pages.is_empty() => {
                     let state = self.elements().await.map(|(_, st, _)| st.state);
-                    eprintln!("[wsscan] no answer for page {} after {wait:?}; scanner {state:?}", pages.len() + 1);
+                    log_warn!("wsscan", "no answer for page {} after {wait:?}; scanner {state:?}", pages.len() + 1);
                     if matches!(state.as_deref(), Ok("Idle")) {
                         self.cancel(&job_id).await;
                         break;
@@ -316,13 +316,13 @@ impl WsScanner {
                     continue;
                 }
                 Err(_) => {
-                    eprintln!("[wsscan] no answer for the first page");
+                    log_warn!("wsscan", "no answer for the first page");
                     self.cancel(&job_id).await;
                     return Err(Error::Protocol("scanner did not send the page".into()));
                 }
             };
             let resp = resp.map_err(|e| {
-                eprintln!("[wsscan] RetrieveImage failed: {e}");
+                log_warn!("wsscan", "RetrieveImage failed: {e}");
                 e
             })?;
             let status = resp.status().as_u16();
@@ -334,7 +334,7 @@ impl WsScanner {
                 .to_string();
             let bytes = resp.bytes().await?;
             if let Some(image) = mtom_image(&ctype, &bytes) {
-                eprintln!("[wsscan] page {} ({} bytes)", pages.len() + 1, image.len());
+                log_info!("wsscan", "page {} ({} bytes)", pages.len() + 1, image.len());
                 pages.push(image);
                 busy_retries = 0;
                 on_page(pages.len());
@@ -345,7 +345,7 @@ impl WsScanner {
             }
             let xml = String::from_utf8_lossy(&bytes);
             let fault = fault_code(&xml);
-            eprintln!("[wsscan] RetrieveImage HTTP {status}: {}", fault.as_deref().unwrap_or("no image, no fault"));
+            log_warn!("wsscan", "RetrieveImage HTTP {status}: {}", fault.as_deref().unwrap_or("no image, no fault"));
             match fault.as_deref() {
                 // Feeder empty: job done.
                 Some("ClientErrorNoImagesAvailable") | Some("ClientErrorJobIdNotFound") if !pages.is_empty() => break,

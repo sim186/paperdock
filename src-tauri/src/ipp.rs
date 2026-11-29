@@ -4,10 +4,11 @@
 //! vendor-specific API.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use crate::console;
 use crate::error::{Error, Result};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -227,20 +228,34 @@ fn http_client(timeout: Duration) -> Result<reqwest::Client> {
         .build()?)
 }
 
+/// IPP operation in a request, for the console.
+fn operation_name(body: &[u8]) -> &'static str {
+    match body.get(2..4).map(|b| u16::from_be_bytes([b[0], b[1]])) {
+        Some(OP_PRINT_JOB) => "Print-Job",
+        Some(OP_GET_JOB_ATTRIBUTES) => "Get-Job-Attributes",
+        Some(OP_GET_PRINTER_ATTRIBUTES) => "Get-Printer-Attributes",
+        _ => "IPP",
+    }
+}
+
+/// Decode an IPP answer; HTTP errors become `Error::Status`.
+fn finish(operation: &str, url: String, r: console::Reply) -> Result<(u16, Attributes)> {
+    if !r.status.is_success() {
+        return Err(Error::Status { status: r.status.as_u16(), url, detail: String::new() });
+    }
+    let (status, attrs) = decode(&r.body)?;
+    if status >= 0x0100 {
+        log_warn!("ipp", "{operation}: IPP status 0x{status:04x}");
+    }
+    Ok((status, attrs))
+}
+
 /// Send one IPP request to `path` on the printer.
 async fn post(http: &reqwest::Client, host: &str, path: &str, body: Vec<u8>) -> Result<(u16, Attributes)> {
     let url = format!("http://{host}:631/{path}");
-    let resp = http
-        .post(&url)
-        .header("Content-Type", "application/ipp")
-        .body(body)
-        .send()
-        .await?;
-    if !resp.status().is_success() {
-        let status = resp.status().as_u16();
-        return Err(Error::Status { status, url, detail: String::new() });
-    }
-    decode(&resp.bytes().await?)
+    let operation = operation_name(&body);
+    let rb = http.post(&url).header("Content-Type", "application/ipp").body(body);
+    finish(operation, url.clone(), console::exchange("ipp", Some(operation), rb, None).await?)
 }
 
 /// Get-Printer-Attributes, trying the usual resource paths.
@@ -264,7 +279,7 @@ async fn get_attributes(host: &str, resource: Option<&str>, wanted: &[&str]) -> 
         // A printer busy printing can miss the timeout once (seen on HP M276n).
         // Don't drop the advertised resource for a fallback over that.
         if hinted.as_deref() == Some(path.as_str()) && matches!(&result, Err(Error::Http(h)) if h.is_timeout()) {
-            eprintln!("[ipp] {path} timed out, retrying");
+            log_warn!("ipp", "{path} timed out, retrying");
             result = post(&http, host, &path, encode_get_printer_attributes(&uri, wanted)).await;
         }
         match result {
@@ -331,14 +346,52 @@ pub async fn job_status(host: &str, resource: &str, job_id: i32) -> Result<JobSt
         return Err(Error::invalid_with("job_not_found", &[("status", format!("0x{status:04x}"))]));
     }
     let first_int = |k: &str| a.get(k).and_then(|v| v.first()).and_then(Value::as_int);
-    Ok(JobStatus {
+    let st = JobStatus {
         state: first_int("job-state").unwrap_or(0),
         reasons: a
             .get("job-state-reasons")
             .map(|v| v.iter().filter_map(Value::as_text).map(str::to_string).collect())
             .unwrap_or_default(),
         sheets: first_int("job-media-sheets-completed"),
-    })
+    };
+    log_job_change(job_id, &st);
+    Ok(st)
+}
+
+/// Note a job's state in the console when it changes (it's polled often).
+fn log_job_change(job_id: i32, st: &JobStatus) {
+    static SEEN: std::sync::Mutex<Vec<(i32, String)>> = std::sync::Mutex::new(Vec::new());
+    let state = match st.state {
+        3 => "pending",
+        4 => "held",
+        5 => "processing",
+        6 => "stopped",
+        7 => "canceled",
+        8 => "aborted",
+        9 => "completed",
+        _ => "unknown",
+    };
+    let reasons = st.reasons.iter().filter(|r| *r != "none").cloned().collect::<Vec<_>>().join(", ");
+    let line = format!(
+        "job {job_id}: {state}{}{}",
+        if reasons.is_empty() { String::new() } else { format!(" ({reasons})") },
+        st.sheets.map(|n| format!(", {n} sheet(s) printed")).unwrap_or_default()
+    );
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if seen.iter().any(|(id, l)| *id == job_id && *l == line) {
+        return;
+    }
+    seen.retain(|(id, _)| *id != job_id);
+    seen.push((job_id, line.clone()));
+    if seen.len() > 32 {
+        seen.remove(0);
+    }
+    drop(seen);
+    match st.state {
+        8 => log_error!("print", "{line}"),
+        6 | 7 => log_warn!("print", "{line}"),
+        _ => log_info!("print", "{line}"),
+    }
 }
 
 const OP_PRINT_JOB: u16 = 0x0002;
@@ -451,13 +504,95 @@ pub fn encode_print_job(printer_uri: &str, opts: &JobOptions, pdf: &[u8]) -> Vec
     b
 }
 
+/// While uploading a document: no progress for this long means the printer
+/// stopped reading it. Today's culprit was a header it didn't understand
+/// (fixed); a printer can still hang mid-upload, and waiting out the full
+/// timeout only leaves the user staring at "Sending".
+const UPLOAD_STALL: Duration = Duration::from_secs(25);
+/// Whole document handed over and no answer: the HP M276n answers in about
+/// a second, before it starts printing.
+const ANSWER_STALL: Duration = Duration::from_secs(60);
+const CHUNK: usize = 64 * 1024;
+
+/// POST a big IPP request, reporting progress as `print-progress` events and
+/// giving up (`print_stalled`) when the printer stops taking it.
+async fn upload_watched(
+    http: &reqwest::Client,
+    url: &str,
+    body: bytes::Bytes,
+    upload_stall: Duration,
+    answer_stall: Duration,
+) -> Result<console::Reply> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let total = body.len() as u64;
+    // Hand the body over in chunks to see how far the printer has read:
+    // the next chunk is only taken once the socket has room for it.
+    let started = Instant::now();
+    let sent = Arc::new(AtomicU64::new(0));
+    let last_ms = Arc::new(AtomicU64::new(0));
+    let chunks = {
+        let (sent, last_ms) = (sent.clone(), last_ms.clone());
+        (0..body.len()).step_by(CHUNK).map(move |i| {
+            let chunk = body.slice(i..(i + CHUNK).min(body.len()));
+            sent.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            last_ms.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+            Ok::<_, std::io::Error>(chunk)
+        })
+    };
+    let rb = http
+        .post(url)
+        .header("Content-Type", "application/ipp")
+        // A streamed body would go chunked; say the length like before.
+        .header("Content-Length", total)
+        .body(reqwest::Body::wrap_stream(futures_util::stream::iter(chunks)));
+
+    let watchdog = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let s = sent.load(Ordering::Relaxed);
+            console::emit("print-progress", UploadProgress { sent: s, total });
+            let idle = Duration::from_millis(started.elapsed().as_millis() as u64 - last_ms.load(Ordering::Relaxed));
+            if idle > if s < total { upload_stall } else { answer_stall } {
+                return (s, idle);
+            }
+        }
+    };
+    tokio::select! {
+        r = console::exchange("ipp", Some("Print-Job"), rb, Some(total)) => r,
+        (s, idle) = watchdog => {
+            log_error!(
+                "print",
+                "the printer stopped receiving the document: {} of {} handed over, nothing more for {} s",
+                console::size(s),
+                console::size(total),
+                idle.as_secs()
+            );
+            Err(Error::invalid_with("print_stalled", &[("sent", console::size(s)), ("total", console::size(total))]))
+        }
+    }
+}
+
+/// `print-progress` event payload.
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadProgress {
+    pub sent: u64,
+    pub total: u64,
+}
+
 /// Send a PDF with Print-Job. Returns the job id when the printer gives one.
 pub async fn print_pdf(host: &str, resource: &str, opts: &JobOptions, pdf: &[u8]) -> Result<Option<i32>> {
     // Big documents take a while to upload to a slow printer.
     let http = http_client(Duration::from_secs(300))?;
     let path = resource.trim_start_matches('/');
     let uri = format!("ipp://{host}:631/{path}");
-    let (status, attrs) = post(&http, host, path, encode_print_job(&uri, opts, pdf)).await?;
+    let url = format!("http://{host}:631/{path}");
+    let started = Instant::now();
+    let body = bytes::Bytes::from(encode_print_job(&uri, opts, pdf));
+    let reply = upload_watched(&http, &url, body, UPLOAD_STALL, ANSWER_STALL).await?;
+    let (status, attrs) = finish("Print-Job", url, reply)?;
     if status >= 0x0100 {
         let msg = attrs
             .get("status-message")
@@ -465,15 +600,68 @@ pub async fn print_pdf(host: &str, resource: &str, opts: &JobOptions, pdf: &[u8]
             .and_then(Value::as_text)
             .unwrap_or_default()
             .to_string();
-        eprintln!("[ipp] Print-Job failed: 0x{status:04x} {msg}");
+        log_error!("print", "the printer refused the job: 0x{status:04x} {msg}");
         return Err(Error::invalid_with("print_rejected", &[("status", format!("0x{status:04x}")), ("detail", msg)]));
     }
-    Ok(attrs.get("job-id").and_then(|v| v.first()).and_then(Value::as_int))
+    let id = attrs.get("job-id").and_then(|v| v.first()).and_then(Value::as_int);
+    match id {
+        Some(id) => log_info!("print", "job {id} accepted in {:.1} s", started.elapsed().as_secs_f32()),
+        None => log_info!("print", "job accepted (no job id)"),
+    }
+    Ok(id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fake printer on localhost: reads `take` bytes of the request, then
+    /// either answers (and reads the rest) or goes quiet.
+    fn fake_printer(take: usize, answer: bool) -> String {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let mut buf = vec![0u8; 64 * 1024];
+            let mut got = 0;
+            while got < take {
+                match c.read(&mut buf) {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => got += n,
+                }
+            }
+            if answer {
+                let ipp = [1u8, 1, 0, 0, 0, 0, 0, 1, 1, 3];
+                let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", ipp.len()).as_bytes());
+                let _ = c.write_all(&ipp);
+            }
+            std::thread::sleep(Duration::from_secs(10));
+        });
+        format!("http://{addr}/ipp/print")
+    }
+
+    #[tokio::test]
+    async fn upload_gives_up_when_the_printer_stops_reading() {
+        let url = fake_printer(100_000, false);
+        let body = bytes::Bytes::from(vec![0u8; 32 * 1024 * 1024]);
+        let http = http_client(Duration::from_secs(30)).unwrap();
+        let t = Instant::now();
+        let err = upload_watched(&http, &url, body, Duration::from_secs(1), Duration::from_secs(1)).await.err().unwrap();
+        assert!(matches!(err, Error::Invalid { code: "print_stalled", .. }), "{err:?}");
+        assert!(t.elapsed() < Duration::from_secs(8));
+    }
+
+    #[tokio::test]
+    async fn upload_completes_when_the_printer_reads_it_all() {
+        let total = 3 * 1024 * 1024;
+        let url = fake_printer(total, true);
+        let body = bytes::Bytes::from(vec![0u8; total]);
+        let http = http_client(Duration::from_secs(30)).unwrap();
+        let r = upload_watched(&http, &url, body, Duration::from_secs(5), Duration::from_secs(5)).await.unwrap();
+        assert_eq!(r.status.as_u16(), 200);
+        assert_eq!(decode(&r.body).unwrap().0, 0);
+    }
 
     #[test]
     fn roundtrip_request_and_parse_response() {

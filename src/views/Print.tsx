@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, AppError, Device, toAppError } from "../api";
+import { listen } from "@tauri-apps/api/event";
+import { api, AppError, Device, toAppError, UploadProgress } from "../api";
 import {
   Button,
   EmptyState,
@@ -112,6 +113,22 @@ export default function PrintView({
   const [previewBusy, setPreviewBusy] = useState(false);
   const [sending, setSending] = useState(false);
   const [phase, setPhase] = useState<"flattening" | "sending" | "printing" | null>(null);
+  // How much of the job the printer has taken while sending.
+  const [upload, setUpload] = useState<UploadProgress | null>(null);
+  useEffect(() => {
+    setUpload(null);
+    if (phase !== "sending") return;
+    let live = true;
+    let un: (() => void) | undefined;
+    listen<UploadProgress>("print-progress", (e) => setUpload(e.payload)).then((u) => {
+      if (live) un = u;
+      else u();
+    });
+    return () => {
+      live = false;
+      un?.();
+    };
+  }, [phase]);
   // Progress snackbar for the job; `report` turns it into the outcome.
   const progressSnack = useRef<SnackHandle | null>(null);
   // Per printer: send pictures instead of the PDF (set by hand, or after the
@@ -342,6 +359,10 @@ export default function PrintView({
       return next;
     });
 
+  const sendingText =
+    upload && upload.total
+      ? t("print.sendingPct", { pct: Math.min(100, Math.floor((upload.sent * 100) / upload.total)) })
+      : t("print.printing");
   const sheets = composed?.sheets ?? 0;
   const sheetsLabel = sides === "one-sided" ? sheets : Math.ceil(sheets / 2);
   const copies = Math.max(1, Math.min(c?.copiesMax ?? 999, Math.floor(Number(copiesText)) || 1));
@@ -353,9 +374,9 @@ export default function PrintView({
   useEffect(() => {
     if (!sending || !phase) return;
     const label =
-      phase === "printing" ? t("print.onPrinter") : phase === "flattening" ? t("print.flattening") : t("print.printing");
+      phase === "printing" ? t("print.onPrinter") : phase === "flattening" ? t("print.flattening") : sendingText;
     progressSnack.current = snack(`${label} · ${jobName}`, { kind: "progress", key: "print" });
-  }, [sending, phase, jobName, snack, t]);
+  }, [sending, phase, sendingText, jobName, snack, t]);
   useEffect(() => {
     // Ended without an outcome (an error, shown in the banner): drop the progress.
     if (!sending && progressSnack.current) {
@@ -375,7 +396,7 @@ export default function PrintView({
               ? t("print.onPrinter")
               : phase === "flattening"
                 ? t("print.flattening")
-                : t("print.printing"),
+                : sendingText,
           detail: jobName,
         }
       : pendingBacks
@@ -693,7 +714,7 @@ export default function PrintView({
                         ? t("print.onPrinter")
                         : phase === "flattening"
                           ? t("print.flattening")
-                          : t("print.printing")
+                          : sendingText
                       : sides === "manual"
                         ? t("print.printFronts")
                         : t("print.print")}

@@ -68,7 +68,7 @@ function defaultDuration(kind: SnackKind, hasAction: boolean): number | null {
 const EXIT_MS = 150;
 
 /** Sticky bars at the bottom of a screen; the snackbar sits above them. */
-const BOTTOM_BARS = ".doc-bar, .form-bar";
+const BOTTOM_BARS = ".doc-bar, .form-bar, .console";
 
 /** Distance from the window bottom that clears any visible bottom bar. */
 function useClearance(active: boolean) {

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, AppError, Device, DeviceProfile, Discovered, toAppError } from "./api";
+import { api, AppError, Device, DeviceProfile, Discovered, LogEntry, toAppError } from "./api";
 import { Button, Dialog, EmptyState, Icon, IconButton, LinearProgress, SelectField, useErrorText } from "./components";
 import { SnackbarProvider, useSnackbar } from "./snackbar";
 import { I18nProvider, LANGS, Lang, useI18n } from "./i18n";
@@ -12,6 +12,7 @@ import OverviewView from "./views/Overview";
 import EmailProfiles from "./views/EmailProfiles";
 import ScanToEmail from "./views/ScanToEmail";
 import ScanView from "./views/Scan";
+import ConsolePanel from "./views/Console";
 import CloseGuard from "./CloseGuard";
 import type { SourceDoc } from "./printing";
 // Printing pulls in pdf.js and pdf-lib: load it with the tab.
@@ -81,6 +82,41 @@ function Shell() {
   // Documents sent to the print screen from elsewhere (the scan).
   const [toPrint, setToPrint] = useState<SourceDoc[]>([]);
   const takeToPrint = useCallback(() => setToPrint([]), []);
+  const [consoleOpen, setConsoleOpenState] = useState(() => storageGet("consoleOpen") === "1");
+  // An error arrived while the console was closed: dot on its button.
+  const [consoleAlert, setConsoleAlert] = useState(false);
+  const consoleOpenRef = useRef(consoleOpen);
+  const setConsoleOpen = useCallback((open: boolean) => {
+    consoleOpenRef.current = open;
+    setConsoleOpenState(open);
+    if (open) setConsoleAlert(false);
+    storageSet("consoleOpen", open ? "1" : "0");
+  }, []);
+  useEffect(() => {
+    let live = true;
+    let un: (() => void) | undefined;
+    listen<LogEntry>("console-entry", (e) => {
+      if (e.payload.level === "error" && !consoleOpenRef.current) setConsoleAlert(true);
+    }).then((u) => {
+      if (live) un = u;
+      else u();
+    });
+    return () => {
+      live = false;
+      un?.();
+    };
+  }, []);
+  // ⌘⇧L / Ctrl+Shift+L
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        setConsoleOpen(!consoleOpenRef.current);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [setConsoleOpen]);
   const searchingRef = useRef(false);
   const [searching, setSearching] = useState(false);
   const [searchDone, setSearchDone] = useState(false);
@@ -297,6 +333,19 @@ function Shell() {
         )}
 
         <div className="drawer-foot">
+          <button
+            type="button"
+            className={consoleOpen ? "nav-item active" : "nav-item"}
+            aria-pressed={consoleOpen}
+            title={consoleAlert ? t("console.hasErrors") : t("console.toggle")}
+            onClick={() => setConsoleOpen(!consoleOpen)}
+          >
+            <span className="nav-icon">
+              <Icon name="terminal" />
+              {consoleAlert && <span className="nav-badge error" aria-hidden />}
+            </span>
+            <span className="nav-label">{t("console.title")}</span>
+          </button>
           <SelectField<Lang>
             dense
             label={t("sidebar.language")}
@@ -314,99 +363,102 @@ function Shell() {
       </nav>
 
       <main className="pane">
-        {!device ? (
-          <div className="welcome">
-            <h1>{t("welcome.title")}</h1>
-            <p className="body-l muted">{t("welcome.body")}</p>
-            <div className="card">{picker}</div>
-          </div>
-        ) : probing ? (
-          <>
-            <div className="top-progress">
-              <LinearProgress label={t("sidebar.connecting")} />
+        <div className="pane-scroll">
+          {!device ? (
+            <div className="welcome">
+              <h1>{t("welcome.title")}</h1>
+              <p className="body-l muted">{t("welcome.body")}</p>
+              <div className="card">{picker}</div>
             </div>
-            <div className="connecting">
-              <h1>{t("devices.connecting", { name: device.name ?? device.host })}</h1>
-              <p className="muted">{t("devices.connectingBody")}</p>
-            </div>
-          </>
-        ) : probeError || !profile ? (
-          <div className="page">
-            <EmptyState
-              error
-              icon="print_disabled"
-              title={t("devices.failed", { name: device.name ?? device.host })}
-              body={probeError ? errorText(probeError) : undefined}
-            >
-              <Button icon="refresh" onClick={() => setProbeNonce((n) => n + 1)}>
-                {t("common.retry")}
-              </Button>
-              <Button variant="outlined" onClick={openPicker}>
-                {t("devices.chooseOther")}
-              </Button>
-            </EmptyState>
-          </div>
-        ) : (
-          <>
-            {refreshing && (
-              <div className="top-progress refresh-progress">
+          ) : probing ? (
+            <>
+              <div className="top-progress">
                 <LinearProgress label={t("sidebar.connecting")} />
               </div>
-            )}
-            {shown("overview") && (
-              <div className="tab-panel" hidden={activeTab !== "overview"}>
-                <OverviewView key={device.host} device={device} profile={profile} onPickDevice={openPicker} />
+              <div className="connecting">
+                <h1>{t("devices.connecting", { name: device.name ?? device.host })}</h1>
+                <p className="muted">{t("devices.connectingBody")}</p>
               </div>
-            )}
-            {shown("print") && f?.ipp && (
-              <div className="tab-panel" hidden={activeTab !== "print"}>
-                <Suspense
-                  fallback={
-                    <div className="top-progress">
-                      <LinearProgress label={t("common.loading")} />
-                    </div>
-                  }
-                >
-                  <PrintView
+            </>
+          ) : probeError || !profile ? (
+            <div className="page">
+              <EmptyState
+                error
+                icon="print_disabled"
+                title={t("devices.failed", { name: device.name ?? device.host })}
+                body={probeError ? errorText(probeError) : undefined}
+              >
+                <Button icon="refresh" onClick={() => setProbeNonce((n) => n + 1)}>
+                  {t("common.retry")}
+                </Button>
+                <Button variant="outlined" onClick={openPicker}>
+                  {t("devices.chooseOther")}
+                </Button>
+              </EmptyState>
+            </div>
+          ) : (
+            <>
+              {refreshing && (
+                <div className="top-progress refresh-progress">
+                  <LinearProgress label={t("sidebar.connecting")} />
+                </div>
+              )}
+              {shown("overview") && (
+                <div className="tab-panel" hidden={activeTab !== "overview"}>
+                  <OverviewView key={device.host} device={device} profile={profile} onPickDevice={openPicker} />
+                </div>
+              )}
+              {shown("print") && f?.ipp && (
+                <div className="tab-panel" hidden={activeTab !== "print"}>
+                  <Suspense
+                    fallback={
+                      <div className="top-progress">
+                        <LinearProgress label={t("common.loading")} />
+                      </div>
+                    }
+                  >
+                    <PrintView
+                      key={device.host}
+                      active={activeTab === "print"}
+                      device={device}
+                      deviceName={deviceName ?? device.host}
+                      incoming={toPrint}
+                      onIncomingTaken={takeToPrint}
+                    />
+                  </Suspense>
+                </div>
+              )}
+              {shown("scan") && scanDevice && (
+                <div className="tab-panel" hidden={activeTab !== "scan"}>
+                  <ScanView
                     key={device.host}
-                    active={activeTab === "print"}
-                    device={device}
-                    deviceName={deviceName ?? device.host}
-                    incoming={toPrint}
-                    onIncomingTaken={takeToPrint}
+                    active={activeTab === "scan"}
+                    device={scanDevice}
+                    onPrint={
+                      f?.ipp
+                        ? (doc) => {
+                            setToPrint((d) => [...d, doc]);
+                            selectTab("print");
+                          }
+                        : undefined
+                    }
                   />
-                </Suspense>
-              </div>
-            )}
-            {shown("scan") && scanDevice && (
-              <div className="tab-panel" hidden={activeTab !== "scan"}>
-                <ScanView
-                  key={device.host}
-                  active={activeTab === "scan"}
-                  device={scanDevice}
-                  onPrint={
-                    f?.ipp
-                      ? (doc) => {
-                          setToPrint((d) => [...d, doc]);
-                          selectTab("print");
-                        }
-                      : undefined
-                  }
-                />
-              </div>
-            )}
-            {shown("profiles") && f?.emailProfiles && (
-              <div className="tab-panel" hidden={activeTab !== "profiles"}>
-                <EmailProfiles key={device.host} host={device.host} />
-              </div>
-            )}
-            {shown("scan-to-email") && f?.emailProfiles && (
-              <div className="tab-panel" hidden={activeTab !== "scan-to-email"}>
-                <ScanToEmail key={device.host} host={device.host} />
-              </div>
-            )}
-          </>
-        )}
+                </div>
+              )}
+              {shown("profiles") && f?.emailProfiles && (
+                <div className="tab-panel" hidden={activeTab !== "profiles"}>
+                  <EmailProfiles key={device.host} host={device.host} />
+                </div>
+              )}
+              {shown("scan-to-email") && f?.emailProfiles && (
+                <div className="tab-panel" hidden={activeTab !== "scan-to-email"}>
+                  <ScanToEmail key={device.host} host={device.host} />
+                </div>
+              )}
+            </>
+          )}
+        </div>
+        {consoleOpen && <ConsolePanel onClose={() => setConsoleOpen(false)} />}
       </main>
 
       <Dialog

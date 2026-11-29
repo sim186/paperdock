@@ -15,6 +15,41 @@ export function toAppError(e: unknown): AppError {
   return { code: "unknown", message, params: {} };
 }
 
+// --------------------------------------------------------------- console
+
+export type LogLevel = "info" | "warn" | "error";
+
+/** One HTTP exchange with a device. */
+export interface LogRequest {
+  method: string;
+  url: string;
+  /** IPP operation or SOAP action, when the URL doesn't say. */
+  operation?: string;
+  /** Absent when no answer came. */
+  status: number | null;
+  sent: number;
+  received: number;
+  ms: number;
+}
+
+/** A console line (see src-tauri/src/console.rs). */
+export interface LogEntry {
+  id: number;
+  /** Unix time in ms. */
+  time: number;
+  level: LogLevel;
+  /** ipp, escl, ledm, wsscan, print, scan, probe, discovery, http */
+  source: string;
+  message: string;
+  request?: LogRequest;
+}
+
+/** `print-progress` event: bytes of the job the printer has taken so far. */
+export interface UploadProgress {
+  sent: number;
+  total: number;
+}
+
 // --------------------------------------------------------------- devices
 
 export interface Hints {
@@ -263,6 +298,9 @@ export const api = {
   /** Full-size JPEG of a scanned page. */
   sessionPage: async (id: number) => new Uint8Array(await invoke<ArrayBuffer>("session_page", { id })),
   sessionPdf: async () => new Uint8Array(await invoke<ArrayBuffer>("session_pdf")),
+
+  consoleEntries: () => invoke<LogEntry[]>("console_entries"),
+  consoleClear: () => invoke<void>("console_clear"),
 
   printCaps: (d: Device) => invoke<PrintCaps>("print_caps", { host: d.host, hints: d.hints }),
   printJobStatus: (d: Device, resource: string, jobId: number) =>

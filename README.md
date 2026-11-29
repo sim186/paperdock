@@ -58,6 +58,11 @@ The builds are not code-signed yet, so the OS warns the first time:
   printer has it, otherwise guided manual flip). Pages are laid out in the app
   with pdf-lib and sent as one PDF with IPP Print-Job, so the printer only needs
   to accept `application/pdf`.
+- **Console** (⌘⇧L / Ctrl+Shift+L): every request to the device with its answer,
+  size and timing, plus print job states, live. Filter by area or show only
+  problems, and copy the lines for a bug report. While printing, the upload
+  progress shows on the Print button, and an upload the printer stops reading
+  fails after 25 s with a clear message instead of hanging.
 - **HP**: email profiles (SMTP accounts) and scan-to-email defaults
 - **Status messages**: results (printed, saved, failed…) and progress of long jobs
   in a Material 3 snackbar; light and dark theme

@@ -70,7 +70,7 @@ pub async fn probe(host: &str, hints: &Hints) -> Result<DeviceProfile> {
     // its web server already answers: ask once more before giving up.
     let ipp_res = match ipp_res {
         Err(e) if !matches!(&e, Error::Http(h) if h.is_connect()) => {
-            eprintln!("[probe] IPP failed ({e}), retrying");
+            log_warn!("probe", "IPP failed ({e}), retrying");
             ipp::printer_info(&host_name, hints.ipp_resource.as_deref()).await
         }
         r => r,
@@ -100,7 +100,7 @@ pub async fn probe(host: &str, hints: &Hints) -> Result<DeviceProfile> {
         None
     };
     let wsscan_url = ws_res.as_ref().ok().map(|w| w.url.clone());
-    eprintln!("[probe] {host}: {features:?} scan={scan_protocol:?} ws={wsscan_url:?}");
+    log_info!("probe", "{host}: {features:?} scan={scan_protocol:?} ws={wsscan_url:?}");
     if !features.ipp && !features.escl && !features.wsscan && !features.ledm {
         // Surface the most useful error (usually unreachable host).
         return Err(match (ipp_res, escl_res) {
